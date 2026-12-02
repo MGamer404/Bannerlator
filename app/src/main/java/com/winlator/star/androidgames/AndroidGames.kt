@@ -293,11 +293,7 @@ object AndroidGames {
 
     internal fun portraitTile(context: Context, pkg: String): Bitmap? {
         val icon = iconBitmap(context, pkg, TILE_ICON) ?: return null
-        val tile = Bitmap.createBitmap(TILE_W, TILE_H, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(tile)
-        canvas.drawColor(TILE_BG)
-        canvas.drawBitmap(icon, ((TILE_W - TILE_ICON) / 2).toFloat(), ((TILE_H - TILE_ICON) / 2).toFloat(), null)
-        return tile
+        return portraitTileFrom(icon)
     }
 
     /** The same portrait tile, with [icon] (a shortcut's own picture, whatever its size) centred on it. */
@@ -387,7 +383,7 @@ object AndroidGames {
         var label = ""
         var enabled = true
         var iconRes = 0
-        var intent: Intent? = null
+        val intents = ArrayList<StaticIntentSpec>()
         var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
             if (event == XmlPullParser.START_TAG) {
@@ -397,39 +393,62 @@ object AndroidGames {
                         label = textAttr(parser, res, "shortcutShortLabel").ifEmpty { textAttr(parser, res, "shortcutLongLabel") }
                         enabled = parser.getAttributeBooleanValue(ANDROID_NS, "enabled", true)
                         iconRes = parser.getAttributeResourceValue(ANDROID_NS, "icon", 0)
-                        intent = null
+                        intents.clear()
                     }
-                    "intent" -> {
-                        if (intent == null) intent = intentAttributes(parser, pkg)
-                    }
+                    "intent" -> intents += intentSpec(parser)
                 }
             } else if (event == XmlPullParser.END_TAG && parser.name == "shortcut") {
                 val sid = id
-                val i = intent
-                if (enabled && !sid.isNullOrEmpty() && i != null) {
-                    out += ShortcutPick(pkg, label.ifEmpty { sid }, sid, i.toUri(Intent.URI_INTENT_SCHEME), iconRes)
+                val spec = pickStaticIntent(intents, pkg)
+                if (enabled && !sid.isNullOrEmpty() && spec != null) {
+                    out += ShortcutPick(pkg, label.ifEmpty { sid }, sid, staticIntent(spec, pkg).toUri(Intent.URI_INTENT_SCHEME), iconRes)
                 }
                 id = null
-                intent = null
+                intents.clear()
             }
             event = parser.next()
         }
         return out
     }
 
-    /** One of a shortcut's `<intent>` elements as an Intent, or null when it points at another app. */
-    private fun intentAttributes(parser: XmlResourceParser, pkg: String): Intent? {
-        val intent = Intent()
-        parser.getAttributeValue(ANDROID_NS, "action")?.let { intent.action = it }
-        val cls = parser.getAttributeValue(ANDROID_NS, "targetClass")
-        val target = parser.getAttributeValue(ANDROID_NS, "targetPackage")
+    /** One `<intent>` element of a static shortcut, as plain data. */
+    internal data class StaticIntentSpec(
+        val action: String?,
+        val targetPackage: String?,
+        val targetClass: String?,
+        val data: String?,
+    )
+
+    /**
+     * The `<intent>` a static shortcut is shown with. Android launches a shortcut's intents as a stack and
+     * the LAST one is the one on top, so only that one is considered. Null when there are none, or when it
+     * names another app (the earlier ones are not tried instead). Pure, so it runs on the plain JVM.
+     */
+    internal fun pickStaticIntent(intents: List<StaticIntentSpec>, pkg: String): StaticIntentSpec? {
+        val last = intents.lastOrNull() ?: return null
+        val target = last.targetPackage
         if (!target.isNullOrEmpty() && target != pkg) return null
+        return last
+    }
+
+    private fun intentSpec(parser: XmlResourceParser): StaticIntentSpec = StaticIntentSpec(
+        action = parser.getAttributeValue(ANDROID_NS, "action"),
+        targetPackage = parser.getAttributeValue(ANDROID_NS, "targetPackage"),
+        targetClass = parser.getAttributeValue(ANDROID_NS, "targetClass"),
+        data = parser.getAttributeValue(ANDROID_NS, "data"),
+    )
+
+    /** The Intent a chosen static `<intent>` starts, limited to [pkg]. */
+    private fun staticIntent(spec: StaticIntentSpec, pkg: String): Intent {
+        val intent = Intent()
+        spec.action?.let { intent.action = it }
+        val cls = spec.targetClass
         if (!cls.isNullOrEmpty()) {
             intent.component = ComponentName(pkg, if (cls.startsWith(".")) pkg + cls else cls)
         } else {
             intent.setPackage(pkg)
         }
-        parser.getAttributeValue(ANDROID_NS, "data")?.let { intent.data = Uri.parse(it) }
+        spec.data?.let { intent.data = Uri.parse(it) }
         return intent
     }
 
