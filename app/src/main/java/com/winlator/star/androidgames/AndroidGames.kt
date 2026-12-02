@@ -1,12 +1,17 @@
 package com.winlator.star.androidgames
 
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.content.res.Resources
+import android.content.res.XmlResourceParser
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Rect
+import android.net.Uri
 import android.util.Log
 import android.util.LruCache
 import androidx.core.graphics.drawable.toBitmap
@@ -15,6 +20,7 @@ import com.winlator.star.container.ContainerManager
 import com.winlator.star.container.Shortcut
 import com.winlator.star.core.FileUtils
 import org.json.JSONObject
+import org.xmlpull.v1.XmlPullParser
 import java.io.File
 
 /**
@@ -185,6 +191,33 @@ object AndroidGames {
 
     enum class LaunchResult { STARTED, NOT_INSTALLED, FAILED }
 
+    /**
+     * One shortcut an app offers, that can be added as its own Android game. [shortcutId] is the id of a
+     * static shortcut (null for one a "create shortcut" screen made). [intentUri] is the intent to start,
+     * as a URI, already limited to [packageName] (see [safeIntent]).
+     */
+    data class ShortcutPick(
+        val packageName: String,
+        val label: String,
+        val shortcutId: String?,
+        val intentUri: String,
+        /** The shortcut's icon resource inside the app, or 0. */
+        val iconRes: Int = 0,
+        /** The icon a "create shortcut" screen handed back, if any. */
+        val icon: Bitmap? = null,
+    ) {
+        val key: String get() = AndroidGameEntry.shortcutKey(packageName, shortcutId, intentUri)
+    }
+
+    /** An app that has static shortcuts and/or "create shortcut" screens, for the Shortcuts tab. */
+    data class ShortcutApp(
+        val packageName: String,
+        val label: String,
+        val activity: String,
+        val shortcuts: List<ShortcutPick>,
+        val createActivities: List<ComponentName>,
+    )
+
     fun packageOf(shortcut: Shortcut?): String? {
         if (shortcut == null) return null
         val pkg = shortcut.getExtra(AndroidGameEntry.EXTRA_PACKAGE)
@@ -193,8 +226,20 @@ object AndroidGames {
 
     fun isAndroidEntry(shortcut: Shortcut?): Boolean = packageOf(shortcut) != null
 
-    /** Packages already in the Games list, for the picker's "Already added" rows. */
-    fun addedPackages(shortcuts: List<Shortcut>): Set<String> = shortcuts.mapNotNullTo(HashSet()) { packageOf(it) }
+    /**
+     * Packages added as whole apps, for the Games and All apps "Already added" rows. An app's shortcut
+     * added as its own game does not count: the app itself is still open to be added.
+     */
+    fun addedPackages(shortcuts: List<Shortcut>): Set<String> = shortcuts.mapNotNullTo(HashSet()) { s ->
+        packageOf(s)?.takeIf { s.getExtra(AndroidGameEntry.EXTRA_INTENT).isEmpty() }
+    }
+
+    /** The [ShortcutPick.key]s already added, for the Shortcuts tab's "Already added" rows. */
+    fun addedShortcutKeys(shortcuts: List<Shortcut>): Set<String> = shortcuts.mapNotNullTo(HashSet()) { s ->
+        val pkg = packageOf(s) ?: return@mapNotNullTo null
+        val uri = s.getExtra(AndroidGameEntry.EXTRA_INTENT)
+        if (uri.isEmpty()) null else AndroidGameEntry.shortcutKey(pkg, s.getExtra(AndroidGameEntry.EXTRA_SHORTCUT_ID), uri)
+    }
 
     /**
      * Every app with a launcher entry (phone launcher, or TV launcher for apps that only have that),
@@ -255,25 +300,217 @@ object AndroidGames {
         return tile
     }
 
+    /** The same portrait tile, with [icon] (a shortcut's own picture, whatever its size) centred on it. */
+    internal fun portraitTileFrom(icon: Bitmap): Bitmap {
+        val tile = Bitmap.createBitmap(TILE_W, TILE_H, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(tile)
+        canvas.drawColor(TILE_BG)
+        val left = (TILE_W - TILE_ICON) / 2
+        val top = (TILE_H - TILE_ICON) / 2
+        canvas.drawBitmap(icon, null, Rect(left, top, left + TILE_ICON, top + TILE_ICON), null)
+        return tile
+    }
+
+    /** A drawable out of [pkg]'s own resources as a [sizePx] bitmap, or null. Blocking. */
+    private fun resourceBitmap(context: Context, pkg: String, resId: Int, sizePx: Int): Bitmap? {
+        if (resId == 0) return null
+        return runCatching {
+            context.packageManager.getResourcesForApplication(pkg).getDrawable(resId, null)
+                .toBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        }.getOrNull()
+    }
+
+    /** A shortcut's icon for a picker row: its own picture, else its icon resource. Null if it has neither. */
+    fun shortcutIconBitmap(context: Context, pick: ShortcutPick, sizePx: Int): Bitmap? {
+        pick.icon?.let { return it }
+        if (pick.iconRes == 0) return null
+        val key = "shortcut:${pick.key}@$sizePx"
+        iconCache.get(key)?.let { return it }
+        val bmp = resourceBitmap(context, pick.packageName, pick.iconRes, sizePx) ?: return null
+        iconCache.put(key, bmp)
+        return bmp
+    }
+
+    private const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
+    /** The launcher activity's meta-data naming the XML of an app's static shortcuts. */
+    private const val META_SHORTCUTS = "android.app.shortcuts"
+
+    /**
+     * The apps the Shortcuts tab lists: every app Android marks as a game ([isGame], the same filter as
+     * the Games tab) that has static shortcuts or a "create shortcut" screen. Blocking - run off main.
+     */
+    fun listShortcutApps(context: Context): List<ShortcutApp> {
+        val pm = context.packageManager
+        val creates = HashMap<String, MutableList<ComponentName>>()
+        for (ri in runCatching { pm.queryIntentActivities(Intent(Intent.ACTION_CREATE_SHORTCUT), 0) }.getOrDefault(emptyList())) {
+            val ai = ri.activityInfo ?: continue
+            creates.getOrPut(ai.packageName) { ArrayList() }.add(ComponentName(ai.packageName, ai.name))
+        }
+        val out = ArrayList<ShortcutApp>()
+        for (app in listInstalledApps(context)) {
+            if (!app.isGame) continue
+            val statics = readStaticShortcuts(context, app)
+            val made = creates[app.packageName].orEmpty()
+            if (statics.isEmpty() && made.isEmpty()) continue
+            out += ShortcutApp(app.packageName, app.label, app.activity, statics, made)
+        }
+        return out
+    }
+
+    /**
+     * The static shortcuts an app declares for its launcher activity: its `android.app.shortcuts` XML,
+     * enabled ones only, each with the intent it starts. Empty when there are none or they can't be read.
+     */
+    private fun readStaticShortcuts(context: Context, app: InstalledApp): List<ShortcutPick> {
+        val pkg = app.packageName
+        try {
+            val pm = context.packageManager
+            val info = pm.getActivityInfo(ComponentName(pkg, app.activity), PackageManager.GET_META_DATA)
+            val resId = info.metaData?.getInt(META_SHORTCUTS, 0) ?: 0
+            if (resId == 0) return emptyList()
+            val res = pm.getResourcesForApplication(pkg)
+            val parser = res.getXml(resId)
+            try {
+                return parseShortcuts(parser, res, pkg)
+            } finally {
+                parser.close()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "could not read the shortcuts of $pkg", e)
+            return emptyList()
+        }
+    }
+
+    private fun parseShortcuts(parser: XmlResourceParser, res: Resources, pkg: String): List<ShortcutPick> {
+        val out = ArrayList<ShortcutPick>()
+        var id: String? = null
+        var label = ""
+        var enabled = true
+        var iconRes = 0
+        var intent: Intent? = null
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            if (event == XmlPullParser.START_TAG) {
+                when (parser.name) {
+                    "shortcut" -> {
+                        id = parser.getAttributeValue(ANDROID_NS, "shortcutId")
+                        label = textAttr(parser, res, "shortcutShortLabel").ifEmpty { textAttr(parser, res, "shortcutLongLabel") }
+                        enabled = parser.getAttributeBooleanValue(ANDROID_NS, "enabled", true)
+                        iconRes = parser.getAttributeResourceValue(ANDROID_NS, "icon", 0)
+                        intent = null
+                    }
+                    "intent" -> {
+                        if (intent == null) intent = intentAttributes(parser, pkg)
+                    }
+                }
+            } else if (event == XmlPullParser.END_TAG && parser.name == "shortcut") {
+                val sid = id
+                val i = intent
+                if (enabled && !sid.isNullOrEmpty() && i != null) {
+                    out += ShortcutPick(pkg, label.ifEmpty { sid }, sid, i.toUri(Intent.URI_INTENT_SCHEME), iconRes)
+                }
+                id = null
+                intent = null
+            }
+            event = parser.next()
+        }
+        return out
+    }
+
+    /** One of a shortcut's `<intent>` elements as an Intent, or null when it points at another app. */
+    private fun intentAttributes(parser: XmlResourceParser, pkg: String): Intent? {
+        val intent = Intent()
+        parser.getAttributeValue(ANDROID_NS, "action")?.let { intent.action = it }
+        val cls = parser.getAttributeValue(ANDROID_NS, "targetClass")
+        val target = parser.getAttributeValue(ANDROID_NS, "targetPackage")
+        if (!target.isNullOrEmpty() && target != pkg) return null
+        if (!cls.isNullOrEmpty()) {
+            intent.component = ComponentName(pkg, if (cls.startsWith(".")) pkg + cls else cls)
+        } else {
+            intent.setPackage(pkg)
+        }
+        parser.getAttributeValue(ANDROID_NS, "data")?.let { intent.data = Uri.parse(it) }
+        return intent
+    }
+
+    /** The label of a shortcut attribute: a string resource of the app, or the text itself. */
+    private fun textAttr(parser: XmlResourceParser, res: Resources, name: String): String {
+        val ref = parser.getAttributeResourceValue(ANDROID_NS, name, 0)
+        if (ref != 0) return runCatching { res.getString(ref) }.getOrDefault("").trim()
+        return parser.getAttributeValue(ANDROID_NS, name).orEmpty().trim()
+    }
+
+    /**
+     * The shortcut a "create shortcut" screen returned, or null when the result holds none Bannerlator can
+     * use (no intent, or one that starts another app). Blocking - run off main.
+     */
+    fun shortcutFromCreateResult(context: Context, pkg: String, data: Intent): ShortcutPick? {
+        @Suppress("DEPRECATION")
+        val target = data.getParcelableExtra<Intent>(Intent.EXTRA_SHORTCUT_INTENT) ?: return null
+        if (target.selector != null) return null
+        val targetPkg = target.component?.packageName ?: target.getPackage()
+        if (targetPkg != null && targetPkg != pkg) return null
+        if (targetPkg == null) target.setPackage(pkg)
+        val name = data.getStringExtra(Intent.EXTRA_SHORTCUT_NAME)?.trim().orEmpty()
+        @Suppress("DEPRECATION")
+        var icon: Bitmap? = data.getParcelableExtra<Bitmap>(Intent.EXTRA_SHORTCUT_ICON)
+        if (icon == null) {
+            @Suppress("DEPRECATION")
+            val iconRes = data.getParcelableExtra<Intent.ShortcutIconResource>(Intent.EXTRA_SHORTCUT_ICON_RESOURCE)
+            if (iconRes != null) icon = resourceBitmapByName(context, iconRes.packageName, iconRes.resourceName, TILE_ICON)
+        }
+        return ShortcutPick(pkg, name.ifEmpty { "Shortcut" }, null, target.toUri(Intent.URI_INTENT_SCHEME), 0, icon)
+    }
+
+    /** A drawable named in another app's resources (drawable or mipmap), as a [sizePx] bitmap, or null. */
+    private fun resourceBitmapByName(context: Context, pkg: String, name: String, sizePx: Int): Bitmap? {
+        val res = runCatching { context.packageManager.getResourcesForApplication(pkg) }.getOrNull() ?: return null
+        val id = res.getIdentifier(name, "drawable", pkg).takeIf { it != 0 }
+            ?: res.getIdentifier(name, "mipmap", pkg).takeIf { it != 0 }
+            ?: return null
+        return resourceBitmap(context, pkg, id, sizePx)
+    }
+
     /**
      * Writes the Games-list entry for [app] into [container]'s desktop dir — the home, see
      * [homeContainer] — with the app's icon as the card art (Icon= PNG) and the cover. A name
      * already taken gets " (Android)" so an existing entry is never overwritten. Blocking.
      * Returns the new `.desktop`, or null if it could not be written.
      */
-    fun addToShortcuts(context: Context, container: Container, app: InstalledApp): File? {
+    fun addToShortcuts(context: Context, container: Container, app: InstalledApp): File? =
+        writeEntry(container, app.label, app.packageName, app.activity, portraitTile(context, app.packageName), null, null)
+
+    /**
+     * Writes the Games-list entry for one [pick] (a shortcut of an app) into the home, the same way as
+     * [addToShortcuts]: its own name (the shortcut's label), its own file, and its icon as the tile.
+     * Blocking. Returns the new `.desktop`, or null if it could not be written.
+     */
+    fun addShortcut(context: Context, container: Container, pick: ShortcutPick): File? {
+        val icon = pick.icon ?: resourceBitmap(context, pick.packageName, pick.iconRes, TILE_ICON)
+        val tile = icon?.let { portraitTileFrom(it) } ?: portraitTile(context, pick.packageName)
+        return writeEntry(container, pick.label, pick.packageName, null, tile, pick.intentUri, pick.shortcutId)
+    }
+
+    private fun writeEntry(
+        container: Container,
+        name: String,
+        pkg: String,
+        activity: String?,
+        tile: Bitmap?,
+        intentUri: String?,
+        shortcutId: String?,
+    ): File? {
         val desktopDir = container.desktopDir
         if (!desktopDir.isDirectory && !desktopDir.mkdirs()) {
             Log.w(TAG, "cannot create $desktopDir")
             return null
         }
-        val wanted = AndroidGameEntry.safeName(app.label, app.packageName)
+        val wanted = AndroidGameEntry.safeName(name, pkg)
         var base = wanted
         if (File(desktopDir, "$base.desktop").exists()) base = "$wanted (Android)"
         var n = 2
         while (File(desktopDir, "$base.desktop").exists()) base = "$wanted (Android $n)".also { n++ }
 
-        val tile = portraitTile(context, app.packageName)
         var iconName: String? = null
         if (tile != null) {
             val iconsDir = container.getIconsDir(64)
@@ -282,7 +519,9 @@ object AndroidGames {
             ) iconName = base
         }
         val file = File(desktopDir, "$base.desktop")
-        val text = AndroidGameEntry.desktopEntry(app.label, app.packageName, app.activity, iconName, System.currentTimeMillis())
+        val text = AndroidGameEntry.desktopEntry(
+            name, pkg, activity, iconName, System.currentTimeMillis(), intentUri, shortcutId,
+        )
         if (!FileUtils.writeString(file, text)) {
             Log.w(TAG, "could not write $file")
             return null
@@ -290,7 +529,7 @@ object AndroidGames {
         if (tile != null) {
             try { Shortcut(container, file).saveCustomCoverArt(tile) } catch (e: Exception) { Log.w(TAG, "cover for $base", e) }
         }
-        Log.i(TAG, "added ${app.packageName} as '$base' in container ${container.id}")
+        Log.i(TAG, "added $pkg as '$base' in container ${container.id}")
         return file
     }
 
@@ -328,12 +567,26 @@ object AndroidGames {
     fun launchIntent(context: Context, shortcut: Shortcut): Intent? {
         val pkg = packageOf(shortcut) ?: return null
         if (!isInstalled(context, pkg)) return null
+        val uri = shortcut.getExtra(AndroidGameEntry.EXTRA_INTENT)
+        if (uri.isNotEmpty()) return safeIntent(uri, pkg)
         val pm = context.packageManager
         return pm.getLaunchIntentForPackage(pkg)
             ?: pm.getLeanbackLaunchIntentForPackage(pkg)
             ?: shortcut.getExtra(AndroidGameEntry.EXTRA_ACTIVITY).takeIf { it.isNotEmpty() }?.let {
                 Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClassName(pkg, it)
             }
+    }
+
+    /**
+     * A shortcut's stored intent, but only if it starts [pkg]: an intent naming another package, or
+     * one with a selector, is refused. An intent that names no package is limited to [pkg].
+     */
+    internal fun safeIntent(uri: String, pkg: String): Intent? {
+        val intent = runCatching { Intent.parseUri(uri, Intent.URI_INTENT_SCHEME) }.getOrNull() ?: return null
+        if (intent.selector != null) return null
+        val target = intent.component?.packageName ?: intent.getPackage()
+        if (target == null) intent.setPackage(pkg) else if (target != pkg) return null
+        return intent
     }
 
     /** Starts the game as its own task. Bannerlator stays where it is, in the background. */
