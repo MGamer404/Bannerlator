@@ -1,5 +1,6 @@
 package com.winlator.star.ui.screens
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -488,7 +489,7 @@ internal fun XmbAndroidGamePickerDialog(
             else -> {
                 if (tab == AndroidPickerTab.SHORTCUTS && opened == null) {
                     XmbDialogText(
-                        "Shortcuts apps make for single games on the home screen can't be listed by Android.",
+                        "Shortcuts that apps make for single games on the home screen can't be listed by Android.",
                         muted = true,
                         small = true,
                     )
@@ -566,7 +567,7 @@ private fun XmbPickIcon(item: PickerItem) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
     val iconPx = with(LocalDensity.current) { 40.dp.roundToPx() }
-    val icon by produceState<android.graphics.Bitmap?>(null, item.key) {
+    val icon by produceState<Bitmap?>(null, item.key) {
         value = withContext(Dispatchers.IO) { item.loadIcon(context.applicationContext, iconPx) }
     }
     Box(

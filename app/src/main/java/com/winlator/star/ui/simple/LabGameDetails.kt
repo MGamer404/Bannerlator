@@ -254,7 +254,7 @@ private fun downloadToCache(context: Context, url: String): File? = runCatching 
     out
 }.getOrNull()
 
-/** The Steam / SteamGridDB picture (its URL) or file the cover was last picked from in Lab, for the chooser's outline and the Artwork row. */
+/** The Steam / SteamGridDB picture (its URL) or file the cover was last picked from in Lab or the XMB, for the chooser's outline and the Artwork row. */
 internal const val K_COVER_PICK = "labCoverPick"
 
 /**

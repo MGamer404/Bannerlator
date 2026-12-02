@@ -1,5 +1,6 @@
 package com.winlator.star.ui.simple
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -51,11 +53,12 @@ import com.winlator.star.store.SteamStoreSearch
 import com.winlator.star.store.WindowsSteamClient
 import com.winlator.star.ui.screens.AndroidPickerTab
 import com.winlator.star.ui.screens.PickerItem
+import com.winlator.star.ui.screens.SteamResultThumbnail
 import com.winlator.star.ui.screens.displayName
 import com.winlator.star.ui.screens.loadIcon
-import com.winlator.star.ui.screens.SteamResultThumbnail
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 // Lab's versions of the "Add games" popups (GameActionsHost, AndroidGamePicker): the same state and handlers as the stock
@@ -405,7 +408,7 @@ private fun LabChoiceChip(text: String, selected: Boolean, enabled: Boolean, onC
 private fun LabPickIcon(item: PickerItem) {
     val context = LocalContext.current
     val iconPx = with(LocalDensity.current) { 40.dp.roundToPx() }
-    val icon by produceState<android.graphics.Bitmap?>(null, item.key) {
+    val icon by produceState<Bitmap?>(null, item.key) {
         value = withContext(Dispatchers.IO) { item.loadIcon(context.applicationContext, iconPx) }
     }
     Box(Modifier.size(40.dp).clip(SimpleShape), contentAlignment = Alignment.Center) {
@@ -476,7 +479,7 @@ internal fun LabAndroidGamePickerDialog(
             adding -> LabProgressLine(L("Adding %1\$s…", labCount(chosenCount, "1 game", "%1\$s games")), detail = L("Writing the shortcuts"))
             else -> {
                 if (tab == AndroidPickerTab.GAMES && rows.isEmpty() && query.isBlank()) LabActionText(L("Some games don't tell Android they are games — try All apps."), small = true)
-                if (tab == AndroidPickerTab.SHORTCUTS && opened == null) LabActionText(L("Shortcuts apps make for single games on the home screen can't be listed by Android."), small = true)
+                if (tab == AndroidPickerTab.SHORTCUTS && opened == null) LabActionText(L("Shortcuts that apps make for single games on the home screen can't be listed by Android."), small = true)
                 LazyColumn(modifier = Modifier.weight(1f, fill = false).heightIn(min = 0.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     items(rows, key = { it.key }) { item ->
                         val added = isAdded(item)
@@ -492,8 +495,10 @@ internal fun LabAndroidGamePickerDialog(
                             ) { onItemClick(item) }
                             is PickerItem.ShortcutApp -> LabActionRow(
                                 item.app.label,
-                                subtitle = if (item.app.shortcuts.isNotEmpty()) labCount(item.app.shortcuts.size, "1 shortcut", "%1\$s shortcuts")
-                                else L("Opens a create-shortcut screen"),
+                                subtitle = listOfNotNull(
+                                    item.app.shortcuts.takeIf { it.isNotEmpty() }?.let { labCount(it.size, "1 shortcut", "%1\$s shortcuts") },
+                                    item.app.createActivities.takeIf { it.isNotEmpty() }?.let { L("has a create-shortcut screen") },
+                                ).joinToString(" · "),
                                 icon = Icons.Filled.ChevronRight,
                                 leading = { LabPickIcon(item) },
                             ) { onItemClick(item) }
@@ -518,9 +523,9 @@ internal fun LabAndroidGamePickerDialog(
         }
     }
     // The first row not yet added once the list is there (the search field would open the keyboard).
-    androidx.compose.runtime.LaunchedEffect(loading, firstRow?.key) {
+    LaunchedEffect(loading, firstRow?.key) {
         if (loading || firstRow == null) return@LaunchedEffect
-        kotlinx.coroutines.delay(120)
+        delay(120)
         runCatching { first.requestFocus() }
     }
 }

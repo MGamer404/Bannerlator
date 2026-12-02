@@ -65,6 +65,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.winlator.star.androidgames.AndroidGames
 import com.winlator.star.ui.deck.rememberXmbHome
+import com.winlator.star.ui.simple.LabAndroidGamePickerDialog
+import com.winlator.star.ui.simple.labCount
 import com.winlator.star.ui.theme.OnSurface
 import com.winlator.star.ui.theme.OnSurfaceVariant
 import com.winlator.star.ui.theme.SurfaceVariant
@@ -277,14 +279,14 @@ internal fun AndroidGamePickerDialog(
     }
     // Lab: the same state and handlers in a Lab dialog (LabAndroidGamePickerDialog).
     if (com.winlator.star.ui.theme.AppThemeState.simpleLook) {
-        com.winlator.star.ui.simple.LabAndroidGamePickerDialog(
+        LabAndroidGamePickerDialog(
             loading = loading,
             countLine = when (tab) {
-                AndroidPickerTab.GAMES -> com.winlator.star.ui.simple.labCount(n, "1 game found (apps Android marks as games)", "%1\$s games found (apps Android marks as games)")
-                AndroidPickerTab.ALL -> com.winlator.star.ui.simple.labCount(n, "1 app installed", "%1\$s apps installed")
+                AndroidPickerTab.GAMES -> labCount(n, "1 game found (apps Android marks as games)", "%1\$s games found (apps Android marks as games)")
+                AndroidPickerTab.ALL -> labCount(n, "1 app installed", "%1\$s apps installed")
                 AndroidPickerTab.SHORTCUTS ->
-                    if (app == null) com.winlator.star.ui.simple.labCount(n, "1 game with shortcuts", "%1\$s games with shortcuts")
-                    else com.winlator.star.ui.simple.labCount(n, "1 shortcut", "%1\$s shortcuts")
+                    if (app == null) labCount(n, "1 game with shortcuts", "%1\$s games with shortcuts")
+                    else labCount(n, "1 shortcut", "%1\$s shortcuts")
             },
             tab = tab,
             onTabChange = selectTab,
@@ -352,7 +354,7 @@ internal fun AndroidGamePickerDialog(
                     }
                     if (tab == AndroidPickerTab.SHORTCUTS && app == null) {
                         Text(
-                            "Shortcuts apps make for single games on the home screen can't be listed by Android.",
+                            "Shortcuts that apps make for single games on the home screen can't be listed by Android.",
                             color = OnSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall,
                         )

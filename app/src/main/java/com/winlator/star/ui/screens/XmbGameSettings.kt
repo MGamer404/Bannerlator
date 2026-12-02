@@ -105,9 +105,9 @@ private fun artSource(context: Context, v: String): String = when {
 }
 
 /**
- * One art picker: the art slot it writes ("bg" for the background, "wide" for the wide cover) and the few words that
- * differ between the two rows. The lookups, the thumbnails, the file browser and the reset are the same for both, so
- * the picker itself is written once.
+ * One art picker: the art slot it uses ("bg" for the background, "wide" for the wide cover, "cover" for the cover) and
+ * the few words that differ between the rows. The lookups, the thumbnails, the file browser and the reset are the same
+ * for all of them, so the picker itself is written once.
  */
 private class XmbArtPicker(
     val slot: String,
@@ -149,10 +149,11 @@ private fun wideCoverArt(context: Context) = XmbArtPicker(
 )
 
 /**
- * "Add your own background" and "Add your own wide cover": the art the Home screen draws for this game — Steam's for
- * the linked app, SteamGridDB's, or a picture from storage — saved in the slot [picker] names, the same slots Lab's
- * Background and Wide cover write, so both show it. The pick is a URL or a copy in the app's own art folder
- * ([keepFile]), never a path that could move.
+ * "Add your own cover", "Add your own background" and "Add your own wide cover": the art the Home screen draws for this
+ * game — Steam's for the linked app, SteamGridDB's, or a picture from storage. A background or wide cover is saved in
+ * the slot [picker] names, the same slots Lab's Background and Wide cover write, so both show it; the pick is a URL or
+ * a copy in the app's own art folder ([keepFile]), never a path that could move. A cover is cut to the cover shape
+ * and written by [labPickCover] instead, as Lab's Cover does.
  */
 private fun artPickerMenu(xmb: XmbScope, s: Shortcut, picker: XmbArtPicker): XmbMenu {
     val ctx = xmb.context

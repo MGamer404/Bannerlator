@@ -68,7 +68,7 @@ object AndroidGameEntry {
             if (addedAt > 0L) append(ShortcutOrder.addedAtLine(addedAt))
         }
 
-    /** A value kept on one line: a line break would end the entry's key early. */
+    /** A value kept on one line: a line break would cut it short in the file. */
     private fun oneLine(value: String): String = value.replace('\n', ' ').replace('\r', ' ')
 
     /**

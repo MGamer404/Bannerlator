@@ -100,5 +100,4 @@ class AndroidGameEntryTest {
         assertEquals("p|uri|intent:x", AndroidGameEntry.shortcutKey("p", "", "intent:x"))
         assertFalse(AndroidGameEntry.shortcutKey("p", "a", null) == AndroidGameEntry.shortcutKey("q", "a", null))
     }
-
 }
