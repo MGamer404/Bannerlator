@@ -535,7 +535,7 @@ internal fun XmbAndroidGamePickerDialog(
                                 leading = { XmbPickIcon(item) },
                             )
                             is PickerItem.Create -> XmbNavRow(
-                                title = "Create a shortcut…",
+                                title = item.ownLabel ?: "Create a shortcut…",
                                 subtitle = "Opens the app's own shortcut screen",
                                 leading = { XmbPickIcon(item) },
                                 onClick = { onItemClick(item) },

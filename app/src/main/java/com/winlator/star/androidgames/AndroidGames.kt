@@ -210,13 +210,16 @@ object AndroidGames {
         val key: String get() = AndroidGameEntry.shortcutKey(packageName, shortcutId, intentUri)
     }
 
+    /** A "create shortcut" screen an app offers: its activity, and the label Android gives that activity (may be blank). */
+    data class CreateActivity(val component: ComponentName, val label: String)
+
     /** An app that has static shortcuts and/or "create shortcut" screens, for the Shortcuts tab. */
     data class ShortcutApp(
         val packageName: String,
         val label: String,
         val activity: String,
         val shortcuts: List<ShortcutPick>,
-        val createActivities: List<ComponentName>,
+        val createActivities: List<CreateActivity>,
     )
 
     fun packageOf(shortcut: Shortcut?): String? {
@@ -338,16 +341,17 @@ object AndroidGames {
      */
     fun listShortcutApps(context: Context): List<ShortcutApp> {
         val pm = context.packageManager
-        val creates = HashMap<String, MutableList<ComponentName>>()
+        val creates = HashMap<String, MutableList<CreateActivity>>()
         for (ri in runCatching { pm.queryIntentActivities(Intent(Intent.ACTION_CREATE_SHORTCUT), 0) }.getOrDefault(emptyList())) {
             val ai = ri.activityInfo ?: continue
-            creates.getOrPut(ai.packageName) { ArrayList() }.add(ComponentName(ai.packageName, ai.name))
+            val label = ri.loadLabel(pm)?.toString()?.trim().orEmpty()
+            creates.getOrPut(ai.packageName) { ArrayList() }.add(CreateActivity(ComponentName(ai.packageName, ai.name), label))
         }
         val out = ArrayList<ShortcutApp>()
         for (app in listInstalledApps(context)) {
             if (!app.isGame) continue
             val statics = readStaticShortcuts(context, app)
-            val made = creates[app.packageName].orEmpty()
+            val made = creates[app.packageName].orEmpty().distinct()
             if (statics.isEmpty() && made.isEmpty()) continue
             out += ShortcutApp(app.packageName, app.label, app.activity, statics, made)
         }

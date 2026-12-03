@@ -96,7 +96,8 @@ internal sealed interface PickerItem {
         override val key: String get() = "pick|${pick.key}"
     }
 
-    data class Create(val component: ComponentName) : PickerItem {
+    /** [ownLabel] is the screen's own label, set only when its app has several create screens (else null). */
+    data class Create(val component: ComponentName, val ownLabel: String?) : PickerItem {
         override val key: String get() = "create|${component.flattenToString()}"
     }
 }
@@ -106,7 +107,7 @@ internal fun PickerItem.displayName(): String = when (this) {
     is PickerItem.App -> app.label
     is PickerItem.ShortcutApp -> app.label
     is PickerItem.Pick -> pick.label
-    is PickerItem.Create -> "Create a shortcut…"
+    is PickerItem.Create -> ownLabel ?: "Create a shortcut…"
 }
 
 /** The app's icon for an item's row, rasterised to [px] (a shortcut's own picture when it has one). Blocking. */
@@ -199,7 +200,11 @@ internal fun AndroidGamePickerDialog(
                 if (app == null) {
                     allShortcutApps.filter { hit(it.label, it.packageName) }.map { PickerItem.ShortcutApp(it) }
                 } else {
-                    val createRows: List<PickerItem> = app.createActivities.take(1).map { PickerItem.Create(it) }
+                    // Every create screen of the app is a row; with several, each row shows its own label.
+                    val several = app.createActivities.size > 1
+                    val createRows: List<PickerItem> = app.createActivities.map { act ->
+                        PickerItem.Create(act.component, act.label.takeIf { several && it.isNotEmpty() })
+                    }
                     // One row per shortcut key, whatever the source: static, or a create-screen result.
                     val pickRows: List<PickerItem> = AndroidGames.latestByKey(app.shortcuts + created.filter { it.packageName == app.packageName }) { it.key }
                         .filter { hit(it.label, app.packageName) }
@@ -403,7 +408,7 @@ internal fun AndroidGamePickerDialog(
                                 ) { onItemClick(item) }
                                 is PickerItem.Create -> AndroidPickRow(
                                     item = item,
-                                    title = "Create a shortcut…",
+                                    title = item.ownLabel ?: "Create a shortcut…",
                                     subtitle = "Opens the app's own shortcut screen",
                                     checked = false,
                                     added = false,

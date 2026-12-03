@@ -186,18 +186,26 @@ private fun artPickerMenu(xmb: XmbScope, s: Shortcut, picker: XmbArtPicker): Xmb
         xmb.saved(); xmb.refresh(); xmb.reloadGames()
     }
 
+    /**
+     * Writes a cover from [path] as Lab's Cover does, in the background, with "Saving…" shown meanwhile. Toasts the
+     * result; on success runs [beforeDone] (the browser's pop) and closes the picker. A bad file stays on screen.
+     */
+    fun writeCover(path: String, beforeDone: () -> Unit = {}) {
+        saving = true
+        xmb.scope.launch {
+            val ok = withContext(Dispatchers.IO) { labPickCover(ctx, s, path) }
+            saving = false
+            xmb.toast(ctx.getString(if (ok) R.string.xmb_cover_applied else R.string.xmb_cover_unreadable))
+            if (ok) { beforeDone(); done() }
+        }
+    }
+
     /** Saves [value] (null = automatic) and goes back to Game Details, which reads the new value. */
     fun save(value: String?) {
         if (picker.cover) {
             // A web pick becomes the cover: downloaded and cut to the cover shape, as Lab's Cover does. A bad one stays here.
             if (value == null || saving) return
-            saving = true
-            xmb.scope.launch {
-                val ok = withContext(Dispatchers.IO) { labPickCover(ctx, s, value) }
-                saving = false
-                xmb.toast(ctx.getString(if (ok) R.string.xmb_cover_applied else R.string.xmb_cover_unreadable))
-                if (ok) done()
-            }
+            writeCover(value)
             return
         }
         LabArt.putGame(s, LabArt.slotKey(slot), value)
@@ -208,16 +216,11 @@ private fun artPickerMenu(xmb: XmbScope, s: Shortcut, picker: XmbArtPicker): Xmb
         if (saving) return
         xmb.push(imageBrowserMenu(xmb, picker.browserTitle) { f ->
             if (!saving) {
-                saving = true
                 if (picker.cover) {
                     // The browser stays open until the cover is written, so a bad pick leaves it there to try again.
-                    xmb.scope.launch {
-                        val ok = withContext(Dispatchers.IO) { labPickCover(ctx, s, f.path) }
-                        saving = false
-                        xmb.toast(ctx.getString(if (ok) R.string.xmb_cover_applied else R.string.xmb_cover_unreadable))
-                        if (ok) { xmb.pop(); done() }
-                    }
+                    writeCover(f.path) { xmb.pop() }
                 } else {
+                    saving = true
                     // The browser collapses to its one remaining column: closing it now is exact, and the copy runs with the
                     // picker (and its "Saving…") back on top.
                     xmb.pop()

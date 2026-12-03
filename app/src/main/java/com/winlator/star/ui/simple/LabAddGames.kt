@@ -511,7 +511,7 @@ internal fun LabAndroidGamePickerDialog(
                                 leading = { LabPickIcon(item) },
                             ) { onItemClick(item) }
                             is PickerItem.Create -> LabActionRow(
-                                L("Create a shortcut…"),
+                                item.ownLabel ?: L("Create a shortcut…"),
                                 subtitle = L("Opens the app's own shortcut screen"),
                                 icon = Icons.Filled.ChevronRight,
                                 leading = { LabPickIcon(item) },
