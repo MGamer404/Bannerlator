@@ -12,6 +12,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
 import android.net.Uri
+import android.os.Bundle
 import android.util.Log
 import android.util.LruCache
 import androidx.core.graphics.drawable.toBitmap
@@ -367,7 +368,7 @@ object AndroidGames {
             val res = pm.getResourcesForApplication(pkg)
             val parser = res.getXml(resId)
             try {
-                return parseShortcuts(parser, res, pkg)
+                return parseShortcuts(parser, res, pkg, context.packageName)
             } finally {
                 parser.close()
             }
@@ -377,13 +378,18 @@ object AndroidGames {
         }
     }
 
-    private fun parseShortcuts(parser: XmlResourceParser, res: Resources, pkg: String): List<ShortcutPick> {
+    private fun parseShortcuts(parser: XmlResourceParser, res: Resources, pkg: String, ownPackage: String): List<ShortcutPick> {
         val out = ArrayList<ShortcutPick>()
         var id: String? = null
         var label = ""
         var enabled = true
         var iconRes = 0
         val intents = ArrayList<StaticIntentSpec>()
+        // The <intent> being read: its <category> and <extra> children go to it, and it is kept when it ends.
+        var inIntent = false
+        var curIntent: StaticIntentSpec? = null
+        val curCategories = ArrayList<String>()
+        var curExtras = Bundle()
         var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
             if (event == XmlPullParser.START_TAG) {
@@ -395,28 +401,55 @@ object AndroidGames {
                         iconRes = parser.getAttributeResourceValue(ANDROID_NS, "icon", 0)
                         intents.clear()
                     }
-                    "intent" -> intents += intentSpec(parser)
+                    "intent" -> {
+                        inIntent = true
+                        curIntent = intentSpec(parser)
+                        curCategories.clear()
+                        curExtras = Bundle()
+                    }
+                    // A <categories> element of a shortcut is a different tag, and is not read.
+                    "category" -> if (inIntent) parser.getAttributeValue(ANDROID_NS, "name")?.let { curCategories += it }
+                    "extra" -> if (inIntent) {
+                        // One bad extra is skipped; the rest of the shortcut and the others still count.
+                        try {
+                            res.parseBundleExtra("extra", parser, curExtras)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "skipped a bad <extra> in a shortcut of $pkg", e)
+                        }
+                    }
                 }
+            } else if (event == XmlPullParser.END_TAG && parser.name == "intent") {
+                curIntent?.let { intents += it.copy(categories = curCategories.toList(), extras = curExtras) }
+                curIntent = null
+                inIntent = false
             } else if (event == XmlPullParser.END_TAG && parser.name == "shortcut") {
                 val sid = id
                 val spec = pickStaticIntent(intents, pkg)
-                if (enabled && !sid.isNullOrEmpty() && spec != null) {
-                    out += ShortcutPick(pkg, label.ifEmpty { sid }, sid, staticIntent(spec, pkg).toUri(Intent.URI_INTENT_SCHEME), iconRes)
+                val intent = spec?.let { staticIntent(it, pkg) }
+                val stored = intent?.let { withoutOwnGrants(it, ownPackage) }
+                if (enabled && !sid.isNullOrEmpty() && stored != null) {
+                    out += ShortcutPick(pkg, label.ifEmpty { sid }, sid, stored.toUri(Intent.URI_INTENT_SCHEME), iconRes)
                 }
                 id = null
                 intents.clear()
             }
             event = parser.next()
         }
-        return out
+        // Two shortcuts with the same id in the XML are one row: the later one wins, as in the picker.
+        return latestByKey(out) { it.key }
     }
 
-    /** One `<intent>` element of a static shortcut, as plain data. */
+    /**
+     * One `<intent>` element of a static shortcut, as plain data. [categories] are its `<category>` names,
+     * [extras] its `<extra>` values (typed: String, boolean, int, long, float), both empty or null when it has none.
+     */
     internal data class StaticIntentSpec(
         val action: String?,
         val targetPackage: String?,
         val targetClass: String?,
         val data: String?,
+        val categories: List<String> = emptyList(),
+        val extras: Bundle? = null,
     )
 
     /**
@@ -449,6 +482,8 @@ object AndroidGames {
             intent.setPackage(pkg)
         }
         spec.data?.let { intent.data = Uri.parse(it) }
+        spec.categories.forEach { intent.addCategory(it) }
+        spec.extras?.let { intent.putExtras(it) }
         return intent
     }
 
@@ -470,6 +505,7 @@ object AndroidGames {
         val targetPkg = target.component?.packageName ?: target.getPackage()
         if (targetPkg != null && targetPkg != pkg) return null
         if (targetPkg == null) target.setPackage(pkg)
+        val stored = withoutOwnGrants(target, context.packageName) ?: return null
         val name = data.getStringExtra(Intent.EXTRA_SHORTCUT_NAME)?.trim().orEmpty()
         @Suppress("DEPRECATION")
         var icon: Bitmap? = data.getParcelableExtra<Bitmap>(Intent.EXTRA_SHORTCUT_ICON)
@@ -478,7 +514,7 @@ object AndroidGames {
             val iconRes = data.getParcelableExtra<Intent.ShortcutIconResource>(Intent.EXTRA_SHORTCUT_ICON_RESOURCE)
             if (iconRes != null) icon = resourceBitmapByName(context, iconRes.packageName, iconRes.resourceName, TILE_ICON)
         }
-        return ShortcutPick(pkg, name.ifEmpty { "Shortcut" }, null, target.toUri(Intent.URI_INTENT_SCHEME), 0, icon)
+        return ShortcutPick(pkg, name.ifEmpty { "Shortcut" }, null, stored.toUri(Intent.URI_INTENT_SCHEME), 0, icon)
     }
 
     /** A drawable named in another app's resources (drawable or mipmap), as a [sizePx] bitmap, or null. */
@@ -587,7 +623,7 @@ object AndroidGames {
         val pkg = packageOf(shortcut) ?: return null
         if (!isInstalled(context, pkg)) return null
         val uri = shortcut.getExtra(AndroidGameEntry.EXTRA_INTENT)
-        if (uri.isNotEmpty()) return safeIntent(uri, pkg)
+        if (uri.isNotEmpty()) return safeIntent(uri, pkg, context.packageName)
         val pm = context.packageManager
         return pm.getLaunchIntentForPackage(pkg)
             ?: pm.getLeanbackLaunchIntentForPackage(pkg)
@@ -598,14 +634,59 @@ object AndroidGames {
 
     /**
      * A shortcut's stored intent, but only if it starts [pkg]: an intent naming another package, or
-     * one with a selector, is refused. An intent that names no package is limited to [pkg].
+     * one with a selector, is refused. An intent that names no package is limited to [pkg]. Also
+     * refused, or stripped of grants, by [withoutOwnGrants] ([ownPackage] is Bannerlator's own package).
      */
-    internal fun safeIntent(uri: String, pkg: String): Intent? {
+    internal fun safeIntent(uri: String, pkg: String, ownPackage: String): Intent? {
         val intent = runCatching { Intent.parseUri(uri, Intent.URI_INTENT_SCHEME) }.getOrNull() ?: return null
         if (intent.selector != null) return null
         val target = intent.component?.packageName ?: intent.getPackage()
         if (target == null) intent.setPackage(pkg) else if (target != pkg) return null
+        return withoutOwnGrants(intent, ownPackage)
+    }
+
+    /** The four flags that let the receiver of an intent use the URIs in it: read, write, persistable, prefix. */
+    private const val GRANT_FLAGS = 0x1 or 0x2 or 0x40 or 0x80
+
+    /** [flags] with the four URI grant flags cleared. Other flags are kept. Pure, so it runs on the plain JVM. */
+    internal fun clearGrantFlags(flags: Int): Int = flags and GRANT_FLAGS.inv()
+
+    /**
+     * True when [data] is a content:// URI of Bannerlator's own providers, i.e. its authority is
+     * [ownPackage] or starts with "[ownPackage].". The authority may carry a "userId@" prefix. The scheme
+     * and the authority compare case-insensitively. Pure, so it runs on the plain JVM.
+     */
+    internal fun isOwnProviderUri(data: String?, ownPackage: String): Boolean {
+        if (data.isNullOrEmpty() || ownPackage.isEmpty()) return false
+        val colon = data.indexOf(':')
+        if (colon < 0 || !data.substring(0, colon).equals("content", ignoreCase = true)) return false
+        val authority = data.substring(colon + 1).removePrefix("//")
+            .substringBefore('/').substringBefore('?').substringBefore('#')
+            .substringAfterLast('@').lowercase()
+        val own = ownPackage.lowercase()
+        return authority == own || authority.startsWith("$own.")
+    }
+
+    /**
+     * [intent] made safe to store or start: its URI grant flags are cleared. Null when its data is one of
+     * Bannerlator's own providers, which an untrusted app must not be handed. Called from Java too
+     * (ShortcutBroadcastReceiver), hence @JvmStatic.
+     */
+    @JvmStatic
+    fun withoutOwnGrants(intent: Intent, ownPackage: String): Intent? {
+        if (isOwnProviderUri(intent.dataString, ownPackage)) return null
+        intent.flags = clearGrantFlags(intent.flags)
         return intent
+    }
+
+    /**
+     * [items] with one item per key. A repeated key keeps the place of its first item and the latest item
+     * (so a re-picked shortcut takes its newest name). Pure.
+     */
+    internal fun <T> latestByKey(items: List<T>, key: (T) -> String): List<T> {
+        val byKey = LinkedHashMap<String, T>()
+        for (item in items) byKey[key(item)] = item
+        return byKey.values.toList()
     }
 
     /** Starts the game as its own task. Bannerlator stays where it is, in the background. */
@@ -622,6 +703,10 @@ object AndroidGames {
             LaunchResult.FAILED
         } catch (e: SecurityException) {
             Log.w(TAG, "not allowed to start $pkg", e)
+            LaunchResult.FAILED
+        } catch (e: RuntimeException) {
+            // E.g. FileUriExposedException for a file:// data URI: never a crash of Bannerlator.
+            Log.w(TAG, "could not start $pkg", e)
             LaunchResult.FAILED
         }
     }

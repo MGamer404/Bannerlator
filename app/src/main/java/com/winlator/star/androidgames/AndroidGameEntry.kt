@@ -52,7 +52,7 @@ object AndroidGameEntry {
     ): String =
         buildString {
             append("[Desktop Entry]\n")
-            append("Name=").append(name).append('\n')
+            append("Name=").append(oneLine(name)).append('\n')
             if (!iconName.isNullOrEmpty()) append("Icon=").append(iconName).append('\n')
             append("Exec=").append(EXEC_PREFIX).append(pkg).append('\n')
             append("Type=Application\n")
@@ -61,7 +61,7 @@ object AndroidGameEntry {
             append("[Extra Data]\n")
             append("storeSource=").append(STORE_SOURCE).append('\n')
             append(EXTRA_PACKAGE).append('=').append(pkg).append('\n')
-            if (!activity.isNullOrEmpty()) append(EXTRA_ACTIVITY).append('=').append(activity).append('\n')
+            if (!activity.isNullOrEmpty()) append(EXTRA_ACTIVITY).append('=').append(oneLine(activity)).append('\n')
             if (!intentUri.isNullOrEmpty()) append(EXTRA_INTENT).append('=').append(oneLine(intentUri)).append('\n')
             if (!shortcutId.isNullOrEmpty()) append(EXTRA_SHORTCUT_ID).append('=').append(oneLine(shortcutId)).append('\n')
             append("eos=0\n")

@@ -94,6 +94,13 @@ class AndroidGameEntryTest {
         assertNull(AndroidGameEntry.extraOf(text, AndroidGameEntry.EXTRA_SHORTCUT_ID))
     }
 
+    @Test fun desktopEntry_nameWithLineBreaks_staysOneLine() {
+        val text = AndroidGameEntry.desktopEntry("Line one\nLine two\r", "com.mojang.minecraftpe", null, null)
+        assertEquals(1, text.lines().count { it.startsWith("Name=") })
+        assertTrue(text.contains("\nName=Line one Line two \n"))
+        assertEquals("com.mojang.minecraftpe", AndroidGameEntry.packageOf(text))
+    }
+
     @Test fun shortcutKey_keyedByPackageAndIdOrIntent() {
         assertEquals("p|id|a", AndroidGameEntry.shortcutKey("p", "a", "intent:x"))
         assertEquals("p|uri|intent:x", AndroidGameEntry.shortcutKey("p", null, "intent:x"))

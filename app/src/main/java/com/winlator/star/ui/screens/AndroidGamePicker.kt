@@ -3,7 +3,6 @@
 package com.winlator.star.ui.screens
 
 import android.app.Activity
-import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -169,7 +168,8 @@ internal fun AndroidGamePickerDialog(
             if (pick == null) {
                 Toast.makeText(context, "That shortcut can't be added: the app didn't give a launchable one.", Toast.LENGTH_LONG).show()
             } else {
-                created = created + pick
+                // A result picked again replaces the old one (latest name wins); its row stays one row, ticked.
+                created = AndroidGames.latestByKey(created + pick) { it.key }
                 picks = picks + (pick.key to pick)
             }
         }
@@ -178,7 +178,8 @@ internal fun AndroidGamePickerDialog(
         creatingFor = component.packageName
         try {
             createLauncher.launch(Intent(Intent.ACTION_CREATE_SHORTCUT).setComponent(component))
-        } catch (e: ActivityNotFoundException) {
+        } catch (e: RuntimeException) {
+            // ActivityNotFoundException, or SecurityException for a non-exported or permission-protected screen.
             creatingFor = null
             Toast.makeText(context, "Couldn't open that app's shortcut screen.", Toast.LENGTH_LONG).show()
         }
@@ -199,7 +200,8 @@ internal fun AndroidGamePickerDialog(
                     allShortcutApps.filter { hit(it.label, it.packageName) }.map { PickerItem.ShortcutApp(it) }
                 } else {
                     val createRows: List<PickerItem> = app.createActivities.take(1).map { PickerItem.Create(it) }
-                    val pickRows: List<PickerItem> = (app.shortcuts + created.filter { it.packageName == app.packageName })
+                    // One row per shortcut key, whatever the source: static, or a create-screen result.
+                    val pickRows: List<PickerItem> = AndroidGames.latestByKey(app.shortcuts + created.filter { it.packageName == app.packageName }) { it.key }
                         .filter { hit(it.label, app.packageName) }
                         .map { PickerItem.Pick(it) }
                     createRows + pickRows
